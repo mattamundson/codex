@@ -1,7 +1,8 @@
 # Data Acceptance Tests
 
 Companion to `data-requirements.md`. A specification without executable checks is an aspiration.
-Every dataset must pass these before any strategy result derived from it is treated as evidence.
+Every dataset must pass the checks applicable to its declared acquisition stage. A Stage 1 pass
+supports screening only, not evidence of an edge. See §9 for capability-specific gates.
 
 Each check states what it catches. Checks are run at ingestion, and re-run whenever a dataset
 version changes. Failures block promotion of the dataset, not merely warn.
@@ -80,8 +81,19 @@ Stage 2, when low-fidelity and high-fidelity data overlap.
 | Daily volume agrees across sources within tolerance | Missing prints, wrong condition filtering | WARN |
 | Settlement price matches the exchange-published settlement | Using last trade as settlement | BLOCK |
 | In-house Greeks agree with vendor Greeks within tolerance | Rate, dividend, or model error | WARN, must be explained |
-| Continuous series matches the underlying contract on non-roll days | Roll map errors | BLOCK |
+| Continuous series reconciles to the mapped contract using the manifest's adjustment method on non-roll days | Roll map or adjustment errors | BLOCK |
 | Roll dates in the map match the roll rule applied to the volume data | Roll rule drift | BLOCK |
+
+For continuous futures, compare the unadjusted series directly to the mapped raw contract. For
+back-adjusted or ratio-adjusted series, independently apply the versioned roll map, adjustment
+method, factors or offsets, and reference date from the manifest to raw contract prices, then
+compare within a pre-specified instrument tolerance. An unknown adjustment method, missing factor,
+or mismatch blocks reconciliation. Do not use adjusted prices for fills or relax the separate roll-date check.
+
+Illustrative acceptance cases (synthetic): a raw price of 100 with an additive adjustment of +5
+must reconcile to 105; with a ratio factor of 1.10 it must reconcile to 110. A raw unadjusted
+series must reconcile to 100. An adjusted value of 104 in the first case fails with a tolerance
+smaller than 1; an incorrect mapped contract or missing adjustment metadata also fails.
 
 The Greeks reconciliation is a genuine cross-check rather than a formality: the two computations
 share no code and differ in assumptions, so agreement is informative and disagreement localizes to
@@ -119,14 +131,21 @@ Run against the fill engine, not the raw data.
 | No fill during a halt or outside session hours | Ignoring status events | BLOCK |
 | No aggressive order filled outside CME price bands | Phantom fills in fast markets | BLOCK |
 | Cumulative fill size at a price level <= displayed size at that level | Infinite liquidity assumption | BLOCK |
-| Fill rate for resting limit orders below 100% | Default fill-everything model still active | BLOCK |
+| Controlled resting-order scenarios produce the specified fills and non-fills under each declared fill regime | Default fill-everything model or arbitrary dropped orders | BLOCK |
 | Latency profile applied on every order path | Zero-latency execution | BLOCK |
 | Cross-venue signals carry the cross-venue latency term | Speed-of-light violations | BLOCK |
 | Results produced under all three fill regimes | Single-assumption reporting | BLOCK |
 
-The resting-limit check catches the most common single failure mode when a framework's defaults have
-not been replaced: a fill model that fills everything immediately will pass most other checks while
-producing results that have no relationship to anything tradable.
+The resting-limit check uses deterministic synthetic event streams with known expected outcomes.
+For the conservative trade-through model, a resting buy at 100 that sees no eligible trade at or
+below 100 before cancellation must remain unfilled; a trade at 100 alone also must not fill it under
+that model. In a controlled case with sufficient available size and all other fill constraints satisfied, an
+eligible trade below 100 after activation and before cancellation must produce the expected fill. A trade-through after cancellation must
+not fill. Construct equivalent sell-side cases. Include partial-size and latency cases, and assert
+expected outcomes for each configured regime rather than assuming the same rule for every regime.
+A run where every order legitimately trades through can have a 100% fill rate; record the rate for
+diagnostics, but do not use an aggregate ceiling as a blocking test. Dropping an arbitrary valid fill
+to force a lower rate must fail the controlled positive cases.
 
 ---
 
@@ -168,21 +187,55 @@ and the aggregate is the number most likely to be acted on.
 
 A strategy advances only by clearing every gate for its stage.
 
-**Stage 1 to Stage 2** — worth spending money on high-fidelity data:
-sections 1, 2, 3, 7 pass on the low-fidelity dataset; result survives walk-forward; result survives
-the pessimistic fill regime; trial count is ledger-derived and DSR remains positive after deflation.
+**Stage 1 to Stage 2** — candidates eligible for a separate high-fidelity data acquisition decision:
+
+- Declare minute-data capabilities and timestamp conventions in the dataset manifest. Require
+  valid UTC bar intervals, unique instrument/interval keys, expected calendar coverage (including
+  half days), coherent OHLC and nonnegative volume; reconcile gaps against documented no-trade
+  intervals or vendor coverage. Ensure features can only see completed bars when available to
+  the strategy, not future or still-forming bars. Unknown timing semantics block screening.
+- Apply §1 and §2 checks supported by the declared data. Where quote aggregates exist, validate
+  the fields and spread/size constraints they actually support. Do not infer per-event timestamps,
+  sequence completeness, quote condition flags, or prevailing tick quotes from minute aggregates.
+  Log each raw-event-only check as `DEFERRED_STAGE_2` with its reason and required schema; missing
+  fields required for minute-level checks are failures, not deferrals. A fixture with valid minute
+  bars and no raw sequence or quote flags may pass this capability gate; a duplicate interval or
+  a future-visible bar fails. A Stage 2 dataset missing mandatory raw flags or sequence coverage fails.
+- Require applicable point-in-time reference-data checks (§3), including chain membership and
+  availability of any feature used; if the strategy needs unavailable reference data, reject that
+  candidate rather than assume correctness. Require §7 research-stage ledger and reproducibility
+  checks; paper pre-registration and live markouts are checked in their respective later stages.
+- Require walk-forward and pessimistic minute-level execution sensitivity to survive the
+  pre-registered screening criteria. The trial count must be ledger-derived, with any effective
+  independent-trial estimation documented. Use the standard probability-valued Deflated Sharpe
+  Ratio (DSR), not a signed Sharpe; pre-register a threshold of at least 0.95 and the calculation
+  assumptions before screening. Missing, non-finite or out-of-range DSR blocks promotion; a value
+  below the threshold fails. For a threshold of 0.95, synthetic values 0.10 and 0.94 fail, 0.95
+  and 0.99 pass this check only. See [Bailey and López de Prado, 2014](https://davidhbailey.com/dhbpapers/deflated-sharpe.pdf).
+
+Passing Stage 1 indicates a candidate is worth considering for further research, not verified
+edge, executable quote fidelity, or authorization to purchase data.
 
 **Stage 2 to Stage 3** — worth buying extended history:
-sections 4, 5, 6 pass; low-fidelity and high-fidelity results agree within tolerance on the sampled
-windows, or the divergence is understood and corrected; per-regime results are reported.
+All applicable §1–3 and §7 checks remain required, and every raw-event check deferred from
+Stage 1 must now pass on the declared high-fidelity schemas, including quote conditions, event and
+receive timestamps, and feed-sequence coverage under vendor reset rules. Sections 4, 5, and 6 pass
+on the sampled windows; low-fidelity and high-fidelity results agree within pre-specified tolerance,
+or the divergence is understood and corrected; per-regime results are reported. Repeat the
+pre-registered research-integrity and confidence checks for the high-fidelity evaluation. No
+unresolved required deferral may be carried into Stage 3.
 
 **Stage 3 to paper** — worth running forward:
-all sections pass on contiguous high-fidelity history; pre-registration record committed; latency
-sensitivity characterized.
+all research and high-fidelity checks pass on contiguous history, including the pre-registered
+confidence gate; pre-registration record committed before the first paper fill; latency sensitivity
+characterized. Live-only telemetry is not evidence that can exist at this stage.
 
-**Paper to live** — worth capital:
-paper results land inside the pre-registered envelope; measured live slippage is within the
-pessimistic model; markouts show no unexplained adverse selection.
+**Paper to live** — eligibility for a separate, explicitly authorized decision only:
+paper results land inside the pre-registered envelope; simulated slippage and paper markouts are
+consistent with the pessimistic model. Do not present paper fills as measured live execution.
+Actual live slippage and markouts, if live validation is separately authorized, must be monitored
+against the pre-registered limits before any further promotion. None of these gates authorize
+purchases, brokerage changes, or live order submission.
 
 At every gate, failing is the expected outcome. The purpose of the gates is to make failure cheap
 and early rather than expensive and late.
