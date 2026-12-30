@@ -71,13 +71,18 @@ pessimistic estimate of a real strategy; it is a different strategy that cannot 
 Required configuration, versioned with the strategy:
 
 ```
+market_data_delivery_ms  # vendor capture to strategy availability
 decision_latency_ms      # signal computation
 order_transit_ms         # our infrastructure to broker
 broker_to_venue_ms       # broker routing
 cross_venue_ms           # CME <-> NJ, applied to cross-market signals only
 ```
 
-Every backtest must record which latency profile it ran under. A strategy that is profitable only
+Every backtest must record which latency profile it ran under. Effective observation time is
+capture `ts_recv` plus the applicable nonnegative market-data delivery delay; then apply decision
+and order-path delays. Do not double-count overlapping cross-venue and delivery terms; specify the
+clock domain and which path each term covers. Missing required latency terms block high-fidelity
+validation. A strategy that is profitable only
 under an optimistic profile has been identified as latency-sensitive, which is itself a finding.
 
 ### 1.2 Clock domain
@@ -111,7 +116,7 @@ silent off-by-one-session bugs when handled by date arithmetic alone.
 | OHLCV bars            | Required  | Derived from the above, never sourced independently               |
 | Daily settlement      | Required  | Settlement is a procedure, not the last print — needed for MTM     |
 | Volume                | Required  | Intraday and daily                                                 |
-| Open interest         | Recommended | Daily, and see the lag caveat below                              |
+| Open interest         | Required for final validation | Daily, and see the lag caveat below                 |
 | Market status events  | Required  | Halts, pauses, pre-open, and abnormal sessions                     |
 | Price banding / limit events | Required | See below                                                    |
 | MBP-10 (depth)        | Conditional | Only if the strategy is depth-sensitive                          |
@@ -166,11 +171,16 @@ Two requirements that are usually missed:
 | ----------------------------- | --------- | ------------------------------------------------------- |
 | Trades                        | Required  | Consolidated tape with condition codes                  |
 | NBBO with sizes               | Required  | Same clock as the options data                          |
-| Trade condition codes         | Required  | To exclude out-of-sequence, odd-lot, and non-last-eligible prints |
-| Round-lot versus odd-lot flag | Required  | Odd lots do not set the NBBO; treating them as quotable is an error |
+| Trade condition codes         | Required  | Apply contemporaneous last-sale and volume eligibility separately |
+| Round-lot versus odd-lot flag | Required  | Apply point-in-time quote eligibility and keep trades separate from quotes |
 | LULD bands and halt state     | Required  | Fill realism during dislocations                        |
 | Splits and dividends          | Required  | Point-in-time, with ex-date and pay-date                |
 | Corporate actions             | Required  | Point-in-time                                           |
+
+Build NBBO from eligible quotes under the contemporaneous feed and market rules, not trade prints.
+Retain valid trades (including odd lots) for applicable volume statistics; use distinct eligibility
+rules for last-sale updates and volume. A feed-defined zero-size quote clears or withdraws a side;
+it is not executable size or an automatic ingestion failure.
 
 SPY dividends are load-bearing here, not bookkeeping: SPY options are American-style, so dividend
 timing drives early-exercise economics on short calls. A system that models SPY options without a
@@ -230,8 +240,8 @@ to cover *instrument universe* too.
 | Quote condition flags        | Required            | See below                       |
 | Per-venue top of book        | Recommended         | Routing and firmness realism    |
 | Trades                       | Required            | Tick for final validation       |
-| Volume                       | Recommended         | Daily and intraday              |
-| Open interest                | Recommended         | Daily, lagged                   |
+| Volume                       | Required for final validation | Daily and intraday              |
+| Open interest                | Required for final validation | Daily, lagged                   |
 | Synchronized underlying      | Required            | SPY NBBO on the same clock      |
 
 **Quote conditions are not optional.** OPRA quotes can be non-firm, can be crossed or locked, and
@@ -310,8 +320,13 @@ least three fill regimes and report all three:
 | Regime       | Assumption                              | Role                            |
 | ------------ | --------------------------------------- | ------------------------------- |
 | Pessimistic  | Cross the full spread, plus impact      | Survival floor                  |
-| Neutral      | Mid plus a fixed fraction of the spread | Central estimate                |
+| Neutral      | Mid plus a fixed fraction of spread for buys; mid minus that fraction for sells | Central estimate |
 | Optimistic   | Mid                                     | Upper bound — never the headline |
+
+The neutral fraction is a declared nonnegative value no greater than one-half of the bid-ask
+spread. For an illustrative 99/101 quote and a 0.25 fraction, the neutral buy estimate is 100.50
+and the neutral sell estimate is 99.50; costs and impact remain separate. Do not infer that either
+price was actually executable.
 
 A strategy is only a candidate for capital if it clears the hurdle under the pessimistic regime. The
 gap between pessimistic and optimistic is a direct measure of how much of the apparent edge is an
@@ -328,12 +343,15 @@ explicitly replaced before its output is treated as evidence.
 
 | Dataset                 | Source                                  | Cost | Notes                            |
 | ----------------------- | --------------------------------------- | ---- | -------------------------------- |
-| Risk-free curve         | US Treasury daily yield curve            | Free | Must be the historical rate as of the simulated date |
+| Risk-free curve         | US Treasury daily yield curve            | Free | Latest curve demonstrably published and available by simulated decision time |
 | Exchange calendars      | Exchange publications                    | Free | Including half days and holidays  |
 | Dividend schedule       | Corporate actions feed                   | Low  | Point-in-time                     |
 
-Inserting today's rate into a 2018 backtest is a small error for short-dated delta but a large one
-for anything rate-sensitive, and it costs nothing to do correctly.
+Never assume the observation date equals its publication timestamp. An intraday decision before
+the current day's curve is available must use the most recent previously published curve; if the
+same-day availability is uncertain, use a documented conservative prior publication rule. Use
+versioned point-in-time releases or a recorded availability policy for all external time series.
+A synthetic decision at 10:00 must not use a curve published at 16:00 on the same day.
 
 ---
 
@@ -399,14 +417,15 @@ it was defined as a result before it was known.
 
 ## 9. Fidelity tiers — matching spend to horizon
 
-Fidelity is a function of holding period. Buying tick data for a strategy holding four hours is
-spending on precision that the strategy cannot exploit.
+Holding period helps choose the fidelity of screening data, but does not determine whether
+entries, exits, intrabar ordering, or fill assumptions need tick-level evidence. The lower-fidelity
+tiers below are research-screening choices, not exemptions from §14 for final validation.
 
 | Holding period    | ES                | SPY options       | Verdict                           |
 | ----------------- | ----------------- | ----------------- | --------------------------------- |
 | Hours to days     | 1m bars plus BBO  | 1m NBBO           | Screening only; final validation requires the baseline in §14 |
-| 15–60 min         | 1s or 1m BBO      | 1m NBBO, tick for finalists | Good                    |
-| 1–15 min          | Tick MBP-1        | Tick NBBO         | Tick required for final validation |
+| 15–60 min         | 1s or 1m BBO      | 1m NBBO           | Screening only; tick-level inputs required for final validation |
+| 1–15 min          | Tick MBP-1        | Tick NBBO         | Prefer tick even in screening; required for final validation |
 | Seconds           | MBP-1 or MBP-10   | Tick NBBO         | High fidelity throughout          |
 | Queue-sensitive   | MBO               | Venue-level detail | Materially more expensive        |
 
