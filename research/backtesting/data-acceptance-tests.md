@@ -5,7 +5,10 @@ Every dataset must pass the checks applicable to its declared acquisition stage.
 supports screening only, not evidence of an edge. See §9 for capability-specific gates.
 
 Each check states what it catches. Checks are run at ingestion, and re-run whenever a dataset
-version changes. Failures block promotion of the dataset, not merely warn.
+version changes. Apply the specified severity and record the outcome; a failed BLOCK check
+prevents promotion. QUARANTINE excludes affected rows or sessions and requires remaining coverage
+to pass all applicable BLOCK checks. WARN requires documented disposition and human sign-off before
+promotion; a warning is not automatically a dataset failure.
 
 Severity: **BLOCK** prevents use of the dataset. **QUARANTINE** excludes the affected rows or
 sessions and records the exclusion. **WARN** records and requires human sign-off.
@@ -21,8 +24,13 @@ sessions and records the exclusion. **WARN** records and requires human sign-off
 | `ts_recv >= ts_event` for every record | Clock or capture misconfiguration | BLOCK |
 | `ts_recv - ts_event` distribution within plausible bounds | Wrong timestamp field mapped | BLOCK |
 | All timestamps UTC, nanosecond resolution preserved | Truncation during ingest | BLOCK |
-| Every session in the exchange calendar has data; every data date is in the calendar | Missing sessions, phantom sessions | BLOCK |
+| Every expected instrument/session within the pre-declared acquisition windows has the required coverage; every data date is in the declared window and calendar | Missing sessions, phantom sessions | BLOCK |
 | Half days show early close, not a full session | Calendar handling bugs | BLOCK |
+
+For non-contiguous Stage 2 samples, declare the instrument universe, coverage windows, and required
+lookback/warm-up before ingestion. Gaps between planned windows are not missing sessions. An
+unexplained missing expected session inside a window is a failure; document no-trade intervals and
+calendar exceptions with evidence. Do not reduce the declared window after observing gaps.
 
 The timestamp-ordering check is worth running loudly. A dataset where `ts_event` has been mapped to
 the field the strategy reads produces a backtest with free look-ahead on every event, and nothing
@@ -36,11 +44,16 @@ else about the data will look wrong.
 | ----- | ------- | -------- |
 | Bid <= ask on every quote, or the record carries a crossed-market flag | Bad NBBO construction | QUARANTINE |
 | Relative spread within instrument-specific bounds | Stale or erroneous quotes | QUARANTINE |
-| Quote sizes positive and within plausible bounds | Field misalignment | BLOCK |
+| Quote sizes nonnegative and within plausible bounds; zero-size sides follow feed semantics and cannot supply executable liquidity | Field misalignment or phantom liquidity | BLOCK |
 | Trades fall within the prevailing quote plus tolerance | Timestamp misalignment between trade and quote streams | WARN, investigate |
-| Odd-lot prints excluded from NBBO construction for shares | Non-quotable prints treated as quotable | BLOCK |
+| NBBO uses eligible quotes under the point-in-time feed rules, never trade prints; last-sale and volume use their own trade-condition rules | Prints or ineligible quotes used as executable BBO | BLOCK |
 | Condition flags present and non-null on every options quote | Unfiltered non-firm quotes | BLOCK |
 | Rate of crossed or locked NBBO within historical norms | Venue rotation or bad venue data | WARN |
+
+A feed-defined zero-size quote is a valid state update, not a corrupt record. Do not divide by its
+size, treat a cleared side as executable, or infer positive liquidity. For equities, preserve valid
+odd-lot trades for eligible volume statistics and apply contemporaneous last-sale eligibility rules
+separately from quote eligibility. An odd-lot trade is not a quote.
 
 The trade-versus-quote check deserves attention rather than automatic suppression. A persistent
 pattern of trades outside the prevailing quote usually means the two streams are misaligned in time
@@ -62,6 +75,7 @@ The most consequential category, because failures here are invisible in the data
 | Every traded or quoted OCC symbol resolves to a definition record | Orphaned instruments | BLOCK |
 | Open interest consumed with a full-session lag | Look-ahead via same-day OI | BLOCK |
 | Corporate actions applied with correct ex-date, not pay-date | Off-by-one in adjusted prices | BLOCK |
+| Rate curves and all other external inputs use publication/availability timestamps no later than the decision time | Look-ahead in external data | BLOCK |
 
 **Deliberate look-ahead probe.** Use a controlled chain fixture with one eligible contract known at
 `t` and a more attractive contract whose listing or definition availability is strictly after `t`.
@@ -85,7 +99,7 @@ Stage 2, when low-fidelity and high-fidelity data overlap.
 | Settlement price matches the exchange-published settlement | Using last trade as settlement | BLOCK |
 | In-house Greeks agree with vendor Greeks within tolerance | Rate, dividend, or model error | WARN, must be explained |
 | Continuous series reconciles to the mapped contract using the manifest's adjustment method on non-roll days | Roll map or adjustment errors | BLOCK |
-| Roll dates in the map match the roll rule applied to the volume data | Roll rule drift | BLOCK |
+| Roll dates in the map match the versioned roll rule applied to its declared point-in-time inputs (calendar, volume, or other specified source) | Roll rule drift | BLOCK |
 
 For continuous futures, compare the unadjusted series directly to the mapped raw contract. For
 back-adjusted or ratio-adjusted series, independently apply the versioned roll map, adjustment
@@ -133,9 +147,9 @@ Run against the fill engine, not the raw data.
 | No fill at a price better than the prevailing quote allowed | Fills through the book | BLOCK |
 | No fill during a halt or outside session hours | Ignoring status events | BLOCK |
 | No aggressive order filled outside CME price bands | Phantom fills in fast markets | BLOCK |
-| Cumulative fill size at a price level <= displayed size at that level | Infinite liquidity assumption | BLOCK |
+| Simulated fills cannot reuse the same eligible liquidity; per-level consumption is bounded by displayed or otherwise model-eligible size at the applicable event time and evidenced replenishment | Infinite liquidity or double counting | BLOCK |
 | Controlled resting-order scenarios produce the specified fills and non-fills under each declared fill regime | Default fill-everything model or arbitrary dropped orders | BLOCK |
-| Latency profile applied on every order path | Zero-latency execution | BLOCK |
+| Versioned market-data delivery and execution latency profile applied on every applicable observation and order path | Zero-latency execution or premature observation | BLOCK |
 | Cross-venue signals carry the cross-venue latency term | Speed-of-light violations | BLOCK |
 | Results produced under all three fill regimes | Single-assumption reporting | BLOCK |
 
@@ -146,6 +160,12 @@ that model. In a controlled case with sufficient available size and all other fi
 eligible trade below 100 after activation and before cancellation must produce the expected fill. A trade-through after cancellation must
 not fill. Construct equivalent sell-side cases. Include partial-size and latency cases, and assert
 expected outcomes for each configured regime rather than assuming the same rule for every regime.
+For example, if 5 eligible units are displayed, two simulated fills of 3 and 2 consume that
+liquidity. A further unit before evidenced replenishment must not fill against the same quote.
+After a fresh eligible 4-unit replenishment, a cumulative total of up to 9 may be valid, subject
+to queue assumptions; do not infer iceberg or hidden size from a static displayed quote. At
+coarser fidelity, apply the declared conservative model and record its uncertainty instead of
+claiming exact queue reconstruction.
 A run where every order legitimately trades through can have a 100% fill rate; record the rate for
 diagnostics, but do not use an aggregate ceiling as a blocking test. Dropping an arbitrary valid fill
 to force a lower rate must fail the controlled positive cases.
