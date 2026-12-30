@@ -37,7 +37,7 @@ trustworthy so that capital is not committed to noise.
 This belongs first because getting it wrong invalidates everything downstream, and because it is
 routinely omitted from data specifications.
 
-Every event record must carry, at minimum:
+Every raw event record used in high-fidelity validation must carry, at minimum:
 
 | Field       | Meaning                                                | Requirement            |
 | ----------- | ------------------------------------------------------ | ---------------------- |
@@ -46,7 +46,11 @@ Every event record must carry, at minimum:
 | `ts_in_delta` | Capture-to-publication delta, where the vendor exposes it | Recommended         |
 | `sequence`  | Feed sequence number                                    | Required for ordering  |
 
-**The rule: strategies consume `ts_recv`, never `ts_event`.**
+**The rule: strategies consume `ts_recv`, never `ts_event`.** A receive timestamp is at the
+vendor capture point, not automatically the strategy's arrival time; include the applicable data
+delivery and decision latency before simulating action. Stage 1 minute aggregates are a separate,
+screening-only capability tier: use the completed bar's known availability time or a documented
+conservative availability delay, and never claim raw-event timing or sequence validation from bars.
 
 A backtest that reacts to an event at its exchange timestamp has granted itself zero-latency
 telepathy. The gap between `ts_event` and `ts_recv` is real and is not constant — it widens exactly
@@ -400,7 +404,7 @@ spending on precision that the strategy cannot exploit.
 
 | Holding period    | ES                | SPY options       | Verdict                           |
 | ----------------- | ----------------- | ----------------- | --------------------------------- |
-| Hours to days     | 1m bars plus BBO  | 1m NBBO           | Sufficient, including for final   |
+| Hours to days     | 1m bars plus BBO  | 1m NBBO           | Screening only; final validation requires the baseline in §14 |
 | 15–60 min         | 1s or 1m BBO      | 1m NBBO, tick for finalists | Good                    |
 | 1–15 min          | Tick MBP-1        | Tick NBBO         | Tick required for final validation |
 | Seconds           | MBP-1 or MBP-10   | Tick NBBO         | High fidelity throughout          |
@@ -454,8 +458,10 @@ trading days. Re-run the strategy on full-fidelity data over those windows and c
 low-fidelity result.
 
 That comparison is the decision point, and it is the most informative single test in this document.
-If the minute-bar result and the tick result agree within tolerance, the cheap data is adequate for
-this strategy and no further purchase is needed. If they diverge, the divergence localizes the
+If the minute-bar result and the tick result agree within pre-registered tolerance, the cheap data
+may be adequate for continued screening of this strategy. Agreement on sampled windows does not
+establish full-history fidelity or waive §14 before final validation. If no further research is
+planned, no additional purchase is needed. If they diverge, the divergence localizes the
 problem — usually to fill assumptions or to quote quality — and the strategy either gets fixed or
 gets discarded. Either outcome is worth far more than the cost of the sample.
 
@@ -464,7 +470,8 @@ for a strategy that has cleared Stage 2 and is a genuine candidate for capital.
 
 **Stage 4 — Live entitlements.** Separate budget line, recurring, and see the licensing section.
 
-Before any purchase, use the vendor's cost-estimation endpoint against the exact symbols, schemas,
+Passing research gates does not authorize spending, account changes, or order submission. Before any
+separately authorized purchase, use the vendor's cost-estimation endpoint against the exact symbols, schemas,
 and date ranges. Do not estimate from a per-gigabyte rate — SPY is among the highest-message-rate
 roots in the entire US options market, with every strike across daily expirations quoting
 continuously, so intuitions calibrated on ordinary symbols understate it substantially.
@@ -536,7 +543,9 @@ distributes derived data.
 
 ## 14. Minimum production-grade data package
 
-The baseline standard. A strategy may not be described as validated until every line is satisfied.
+The baseline standard for production-grade validation, not the Stage 1 screening tier. A strategy
+may not be described as validated until every applicable line is satisfied, including the research
+acceptance gates in `data-acceptance-tests.md`. Paper evidence does not establish live execution.
 
 - **ES:** point-in-time definitions, tick trades, MBP-1 with sizes, roll map, settlement, volume,
   lagged open interest, calendar, status and banding events, fee and margin schedules.
