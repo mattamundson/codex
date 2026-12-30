@@ -16,8 +16,8 @@ sessions and records the exclusion. **WARN** records and requires human sign-off
 
 | Check | Catches | Severity |
 | ----- | ------- | -------- |
-| Sequence numbers monotonic within session and instrument | Dropped or reordered packets | BLOCK |
-| No gaps in feed sequence beyond vendor-declared resets | Silent data loss | BLOCK |
+| Sequence numbers follow the vendor-declared sequence domain and ordering rules | Dropped or reordered packets | BLOCK |
+| No unexplained gaps in the complete sequence domain; account for vendor-declared resets and documented filtering | Silent data loss | BLOCK |
 | `ts_recv >= ts_event` for every record | Clock or capture misconfiguration | BLOCK |
 | `ts_recv - ts_event` distribution within plausible bounds | Wrong timestamp field mapped | BLOCK |
 | All timestamps UTC, nanosecond resolution preserved | Truncation during ingest | BLOCK |
@@ -63,10 +63,13 @@ The most consequential category, because failures here are invisible in the data
 | Open interest consumed with a full-session lag | Look-ahead via same-day OI | BLOCK |
 | Corporate actions applied with correct ex-date, not pay-date | Off-by-one in adjusted prices | BLOCK |
 
-**Deliberate look-ahead probe.** Beyond passive checks, run an adversarial test: construct a query
-for the chain as of a date, and separately construct one using the full modern contract list. If the
-selected contract differs, the point-in-time path is working. If it never differs across a sample of
-dates, the point-in-time path is probably not actually being used.
+**Deliberate look-ahead probe.** Use a controlled chain fixture with one eligible contract known at
+`t` and a more attractive contract whose listing or definition availability is strictly after `t`.
+Assert exact chain membership as of `t`: the future contract must be absent even if the unrestricted
+modern list would select it. Repeat at the future contract's known availability time, when it may
+be admitted if otherwise eligible. Reject results that change when an unavailable future record is
+added to the input. Differences between historical and modern selections alone are diagnostic, not
+proof of point-in-time correctness.
 
 ---
 
