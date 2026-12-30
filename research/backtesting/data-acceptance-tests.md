@@ -144,7 +144,7 @@ Run against the fill engine, not the raw data.
 
 | Check | Catches | Severity |
 | ----- | ------- | -------- |
-| No fill at a price better than the prevailing quote allowed | Fills through the book | BLOCK |
+| Fill price respects the order's limit, prevailing executable market, and declared regime-specific price-improvement rule | Impossible fills or unmodelled price improvement | BLOCK |
 | No fill during a halt or outside session hours | Ignoring status events | BLOCK |
 | No aggressive order filled outside CME price bands | Phantom fills in fast markets | BLOCK |
 | Simulated fills cannot reuse the same eligible liquidity; per-level consumption is bounded by displayed or otherwise model-eligible size at the applicable event time and evidenced replenishment | Infinite liquidity or double counting | BLOCK |
@@ -152,6 +152,16 @@ Run against the fill engine, not the raw data.
 | Versioned market-data delivery and execution latency profile applied on every applicable observation and order path | Zero-latency execution or premature observation | BLOCK |
 | Cross-venue signals carry the cross-venue latency term | Speed-of-light violations | BLOCK |
 | Results produced under all three fill regimes | Single-assumption reporting | BLOCK |
+
+Price improvement inside a valid spread is permitted only when the declared fill regime explicitly
+models it, the order is eligible, and order limits, venue/size constraints and latency all hold.
+For a synthetic 99/101 quote, a neutral marketable buy at 100.50 or an optimistic buy at 100 is
+permitted by the corresponding assumptions; a pessimistic buy crosses at 101 before any separate
+adverse impact, and the sell side is symmetric. No regime grants better-than-bid prices to buyers
+or better-than-ask prices to sellers without separately justified executable evidence. A limit buy
+at 100 must never fill above 100 in any regime. Reject price improvement not allowed by the
+manifest and report all three models separately; a permissible simulated fill is not a verified
+actual execution.
 
 The resting-limit check uses deterministic synthetic event streams with known expected outcomes.
 For the conservative trade-through model, a resting buy at 100 that sees no eligible trade at or
